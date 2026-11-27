@@ -56,6 +56,13 @@ class ZipFile {
   bool loadFileStatSlim(const char* filename, FileStatSlim* fileStat);
   long getDataOffset(const FileStatSlim& fileStat);
   bool loadZipDetails();
+  struct CentralEntry {
+    std::string_view path;
+    uint32_t crc32;
+    uint32_t compressedSize;
+    uint32_t uncompressedSize;
+  };
+  bool scanCentralDirectory(void* context, bool (*visit)(void*, const CentralEntry&));
 
  public:
   explicit ZipFile(const std::string& filePath) : filePath(filePath) {}
@@ -101,54 +108,10 @@ class ZipFile {
   // hold CRCs.
   template <typename F>
   bool enumerateFileEntries(F&& callback) {
-    const bool wasOpen = isOpen();
-    if (!wasOpen && !open()) {
-      return false;
-    }
-
-    if (!loadZipDetails()) {
-      if (!wasOpen) {
-        close();
-      }
-      return false;
-    }
-
-    file.seek(zipDetails.centralDirOffset);
-
-    uint32_t sig;
-    char itemName[256];
-
-    while (file.available()) {
-      file.read(&sig, 4);
-      if (sig != 0x02014b50) {
-        break;
-      }
-
-      file.seekCur(12);
-      uint32_t crc32, compressedSize;
-      file.read(&crc32, 4);
-      file.read(&compressedSize, 4);
-      file.seekCur(4);
-      uint16_t nameLen, m, k;
-      file.read(&nameLen, 2);
-      file.read(&m, 2);
-      file.read(&k, 2);
-      file.seekCur(12);
-
-      if (nameLen < sizeof(itemName)) {
-        file.read(itemName, nameLen);
-        itemName[nameLen] = '\0';
-        callback(std::string_view{itemName, nameLen}, crc32, compressedSize);
-      } else {
-        file.seekCur(nameLen);
-      }
-
-      file.seekCur(m + k);
-    }
-
-    if (!wasOpen) {
-      close();
-    }
-    return true;
+    auto visit = [&callback](const CentralEntry& entry) { callback(entry.path, entry.crc32, entry.compressedSize); };
+    return scanCentralDirectory(&visit, [](void* context, const CentralEntry& entry) {
+      (*static_cast<decltype(visit)*>(context))(entry);
+      return true;
+    });
   }
 };

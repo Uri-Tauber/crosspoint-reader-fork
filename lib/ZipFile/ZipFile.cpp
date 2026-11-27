@@ -1,5 +1,6 @@
 #include "ZipFile.h"
 
+#include <BufferedFile.h>
 #include <HalStorage.h>
 #include <InflateStream.h>
 #include <Logging.h>
@@ -323,72 +324,68 @@ bool ZipFile::getInflatedFileSize(const char* filename, size_t* size) {
   return true;
 }
 
-int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<uint32_t>& sizes) {
-  if (targets.empty()) {
-    return 0;
-  }
-
+bool ZipFile::scanCentralDirectory(void* context, bool (*visit)(void*, const CentralEntry&)) {
   const ScopedOpenClose zip{*this};
-  if (!zip) return 0;
+  if (!zip || !loadZipDetails() || !file.seek(zipDetails.centralDirOffset)) return false;
 
-  if (!loadZipDetails()) return 0;
-
-  file.seek(zipDetails.centralDirOffset);
-
-  int matched = 0;
-  const int targetCount = static_cast<int>(targets.size());
-  uint32_t sig;
+  // Short-lived window for bulk scans. Allocation failure falls back to direct reads.
+  constexpr size_t DIRECTORY_WINDOW_BYTES = 4096;
+  serialization::BufferedFileReader reader(file, DIRECTORY_WINDOW_BYTES);
+  const size_t fileSize = file.size();
+  uint8_t header[CENTRAL_HEADER_BYTES];
   char itemName[256];
 
-  while (file.available()) {
-    file.read(&sig, 4);
-    if (sig != 0x02014b50) break;
+  while (reader.position() < fileSize) {
+    const size_t bytesRead = reader.read(header, sizeof(header));
+    if (bytesRead < sizeof(uint32_t)) return false;
+    if (readLe32(header) != CENTRAL_HEADER_SIGNATURE) break;
+    if (bytesRead != sizeof(header)) return false;
 
-    file.seekCur(6);
-    uint16_t method;
-    file.read(&method, 2);
-    file.seekCur(8);
-    uint32_t compressedSize, uncompressedSize;
-    file.read(&compressedSize, 4);
-    file.read(&uncompressedSize, 4);
-    uint16_t nameLen, m, k;
-    file.read(&nameLen, 2);
-    file.read(&m, 2);
-    file.read(&k, 2);
-    file.seekCur(8);
-    uint32_t localHeaderOffset;
-    file.read(&localHeaderOffset, 4);
+    const uint16_t nameLen = readLe16(header + 28);
+    const size_t trailingBytes = static_cast<size_t>(nameLen) + readLe16(header + 30) + readLe16(header + 32);
+    if (trailingBytes > fileSize - reader.position()) return false;
+    const size_t nextEntry = reader.position() + trailingBytes;
 
-    if (nameLen < 256) {
-      file.read(itemName, nameLen);
+    if (nameLen < sizeof(itemName)) {
+      if (reader.read(itemName, nameLen) != nameLen) return false;
       itemName[nameLen] = '\0';
-
-      uint64_t hash = fnvHash64(itemName, nameLen);
-      SizeTarget key = {hash, nameLen, 0};
-
-      auto it = std::lower_bound(targets.begin(), targets.end(), key, [](const SizeTarget& a, const SizeTarget& b) {
-        return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
-      });
-
-      while (it != targets.end() && it->hash == hash && it->len == nameLen) {
-        if (it->index < sizes.size()) {
-          sizes[it->index] = uncompressedSize;
-          matched++;
-        }
-        ++it;
+      if (!visit(context, {std::string_view{itemName, nameLen}, readLe32(header + 16), readLe32(header + 20),
+                           readLe32(header + 24)})) {
+        return true;
       }
-
-      if (matched >= targetCount) {
-        break;
-      }
-    } else {
-      file.seekCur(nameLen);
     }
-
-    file.seekCur(m + k);
+    if (reader.position() != nextEntry && !reader.seek(nextEntry)) return false;
   }
+  return true;
+}
 
-  return matched;
+int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<uint32_t>& sizes) {
+  if (targets.empty()) return 0;
+
+  struct ScanState {
+    const std::deque<SizeTarget>& targets;
+    std::deque<uint32_t>& sizes;
+    int matched = 0;
+  } state{targets, sizes};
+
+  scanCentralDirectory(&state, [](void* context, const CentralEntry& entry) {
+    auto& scan = *static_cast<ScanState*>(context);
+    const SizeTarget key = {fnvHash64(entry.path.data(), entry.path.size()), static_cast<uint16_t>(entry.path.size()),
+                            0};
+    auto it =
+        std::lower_bound(scan.targets.begin(), scan.targets.end(), key, [](const SizeTarget& a, const SizeTarget& b) {
+          return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
+        });
+    while (it != scan.targets.end() && it->hash == key.hash && it->len == key.len) {
+      if (it->index < scan.sizes.size()) {
+        scan.sizes[it->index] = entry.uncompressedSize;
+        ++scan.matched;
+      }
+      ++it;
+    }
+    return static_cast<size_t>(scan.matched) < scan.targets.size();
+  });
+  return state.matched;
 }
 
 uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const bool trailingNullByte) {

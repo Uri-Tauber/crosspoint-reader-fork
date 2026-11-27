@@ -321,6 +321,57 @@ TEST_F(ZipFileTest, PreloadedDirectoryServesLookupsWithoutOpeningTheArchive) {
   EXPECT_EQ(Storage.openCount, opensAfterPreload);
 }
 
+TEST_F(ZipFileTest, BulkScansShareReadsAcrossEntries) {
+  ZipBuilder builder;
+  builder.addStored(std::string(256, 'x'), "oversized", "", std::string(3900, 'c'));
+  std::deque<ZipFile::SizeTarget> targets;
+  for (uint16_t i = 0; i < 200; ++i) {
+    const std::string name = "chapter-" + std::to_string(i);
+    builder.addStored(name, std::string(i + 1, 'a'), "extra", "comment");
+    targets.push_back({ZipFile::fnvHash64(name.data(), name.size()), static_cast<uint16_t>(name.size()), i});
+  }
+  install(builder);
+  std::sort(targets.begin(), targets.end(),
+            [](const auto& a, const auto& b) { return a.hash < b.hash || (a.hash == b.hash && a.len < b.len); });
+
+  ZipFile zip(path);
+  ASSERT_TRUE(zip.open());
+  size_t index = 0;
+  ASSERT_TRUE(zip.enumerateFileEntries([&](std::string_view name, uint32_t crc, uint32_t compressedSize) {
+    EXPECT_EQ(name, "chapter-" + std::to_string(index));
+    EXPECT_EQ(crc, 0u);
+    EXPECT_EQ(compressedSize, ++index);
+  }));
+  EXPECT_EQ(index, targets.size());
+  EXPECT_LT(HalFile::readOffsets.size(), 10u);
+
+  HalFile::readOffsets.clear();
+  std::deque<uint32_t> sizes(targets.size());
+  EXPECT_EQ(zip.fillUncompressedSizes(targets, sizes), static_cast<int>(sizes.size()));
+  for (size_t i = 0; i < sizes.size(); ++i) EXPECT_EQ(sizes[i], i + 1);
+  EXPECT_LT(HalFile::readOffsets.size(), 10u);
+  EXPECT_TRUE(zip.isOpen());
+  EXPECT_EQ(extract(zip, "chapter-199"), std::string(200, 'a'));
+}
+
+TEST_F(ZipFileTest, BulkScansWalkPastAnUnderreportedEntryCount) {
+  ZipBuilder builder;
+  builder.addStored("one", "1").addStored("two", "22");
+  auto bytes = builder.build();
+  // The EOCD count is advisory to scans. ZIP64 can saturate this field.
+  bytes[bytes.size() - 22 + 10] = 1;
+  Storage.setFile(path, std::move(bytes));
+
+  ZipFile zip(path);
+  std::vector<std::string> names;
+  ASSERT_TRUE(zip.enumerateFilePaths([&](std::string_view name) { names.emplace_back(name); }));
+  EXPECT_EQ(names, (std::vector<std::string>{"one", "two"}));
+  std::deque<ZipFile::SizeTarget> targets{{ZipFile::fnvHash64("two", 3), 3, 0}};
+  std::deque<uint32_t> sizes(1);
+  EXPECT_EQ(zip.fillUncompressedSizes(targets, sizes), 1);
+  EXPECT_EQ(sizes[0], 2u);
+}
+
 TEST_F(ZipFileTest, RejectsArchivesWithoutAnEndOfCentralDirectoryRecord) {
   Storage.setFile(path, std::vector<uint8_t>(64, 0));
   ZipFile zip(path);
