@@ -274,8 +274,10 @@ bool EpubReaderActivity::loadBook() {
 
   const bool uncached = !Storage.exists((loadedEpub->getCachePath() + "/book.bin").c_str());
   if (uncached) {
+    RenderLock lock;
     disableFastInitialRefresh();
     GUI.drawPopup(renderer, tr(STR_INDEXING));
+    indexingPopup = IndexingPopup{display.getRefreshRevision(), renderer.getOrientation()};
   }
 
   bool loaded;
@@ -1680,6 +1682,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     return;
   }
   ReaderActivity::render(std::move(lock));
+  if (epub) indexingPopup.reset();
 }
 
 bool EpubReaderActivity::remoteShortcut(const bool readerMenu) {
@@ -1723,6 +1726,9 @@ bool EpubReaderActivity::skipLoopDelay() {
 void EpubReaderActivity::renderBook() {
   currentPageLinks.clear();
   if (!epub) return;
+  // A screenshot or another screen can replace the metadata popup before the first page.
+  const bool indexingAlreadyShown = indexingPopup && indexingPopup->revision == display.getRefreshRevision() &&
+                                    indexingPopup->orientation == renderer.getOrientation();
   // A radio start in flight takes ~50 KB while the stack comes up: the page waits for it rather than
   // take the heap beside it (X3: abort() in a page restore at free 22,676 B). About 20 ms, once a visit.
   bleturner::settleStart();
@@ -1811,10 +1817,10 @@ void EpubReaderActivity::renderBook() {
 
       const bool needsFullBuild = pendingPercentJump;
       if (needsFullBuild) {
-        GUI.drawPopup(renderer, tr(STR_INDEXING));
+        if (!indexingAlreadyShown) GUI.drawPopup(renderer, tr(STR_INDEXING));
         pagesUntilFullRefresh = 1;
-        const auto popupFn = [this]() {
-          if (renderer.hasFrameBuffer()) GUI.drawPopup(renderer, tr(STR_INDEXING));
+        const auto popupFn = [this, indexingAlreadyShown]() {
+          if (!indexingAlreadyShown && renderer.hasFrameBuffer()) GUI.drawPopup(renderer, tr(STR_INDEXING));
         };
         if (!makeRoomForChapterBuild()) {
           section.reset();
@@ -1851,11 +1857,11 @@ void EpubReaderActivity::renderBook() {
             showPopup = !targetAvailable && ((spineBytes > BUILD_POPUP_BYTE_THRESHOLD && willInflate) ||
                                              target > BUILD_POPUP_PAGE_THRESHOLD);
           }
-          if (showPopup) {
-            GUI.drawPopup(renderer, tr(STR_INDEXING));
+          if (showPopup || indexingAlreadyShown) {
+            if (!indexingAlreadyShown) GUI.drawPopup(renderer, tr(STR_INDEXING));
             pagesUntilFullRefresh = 1;
           }
-          buildPopupPending = !showPopup;
+          buildPopupPending = !showPopup && !indexingAlreadyShown;
           // Section (re)builds are the heap-hungriest path (per-word
           // allocations for the whole section). Under TTF heap pressure, shed
           // every rebuildable font cache first — dropped glyphs re-fault on
@@ -1957,7 +1963,7 @@ void EpubReaderActivity::renderBook() {
     return;
   }
   if (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {
-    GUI.drawPopup(renderer, tr(STR_INDEXING));
+    if (!indexingAlreadyShown) GUI.drawPopup(renderer, tr(STR_INDEXING));
     pagesUntilFullRefresh = 1;
   }
   while (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {

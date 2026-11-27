@@ -171,6 +171,11 @@ class EpubReaderActivity final : public ReaderActivity {
   static constexpr int BUILD_POPUP_PAGE_THRESHOLD = 20;
   static constexpr size_t BUILD_POPUP_BYTE_THRESHOLD = 96 * 1024;
   static constexpr unsigned long BUILD_POPUP_DEADLINE_MS = 1000;
+  struct IndexingPopup {
+    uint32_t revision;
+    GfxRenderer::Orientation orientation;
+  };
+  std::optional<IndexingPopup> indexingPopup;
   bool buildPopupPending = false;
   void showBuildPopup(GfxRenderer& renderer, int& pagesUntilFullRefresh);
   bool applyDeferredReposition();

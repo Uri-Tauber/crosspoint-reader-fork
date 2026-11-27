@@ -3,6 +3,8 @@
 #include <BoardConfig.h>
 #include <EInkDisplay.h>
 
+#include <atomic>
+
 class HalDisplay {
  public:
   using Controller = BoardConfig::DisplayController;
@@ -24,7 +26,9 @@ class HalDisplay {
   // True asks text-overlay gray passes for every gray level (image pages).
   void setOverlayFullTone(bool fullTone) { einkDisplay.setOverlayFullTone(fullTone); }
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore) {
-    return einkDisplay.displayRetainedGrayscaleOverlay(x, y, w, h, restore);
+    if (!einkDisplay.displayRetainedGrayscaleOverlay(x, y, w, h, restore)) return false;
+    refreshRevision.fetch_add(1, std::memory_order_relaxed);
+    return true;
   }
 
   // Constructor with pin configuration
@@ -60,6 +64,8 @@ class HalDisplay {
                  bool fromProgmem = false) const;
 
   void displayBuffer(RefreshMode mode = RefreshMode::FAST_REFRESH, bool turnOffScreen = false);
+  // Compare under the render lock to detect an intervening panel update.
+  uint32_t getRefreshRevision() const { return refreshRevision.load(std::memory_order_relaxed); }
   // Non-blocking refresh (shadow-free): starts the panel waveform and returns
   // while the panel refreshes on its own. The framebuffer must stay untouched
   // until waitRefreshComplete(), and the caller must rebuild the differential
@@ -126,6 +132,7 @@ class HalDisplay {
 
  private:
   EInkDisplay einkDisplay;
+  std::atomic<uint32_t> refreshRevision{0};
 };
 
 extern HalDisplay display;
