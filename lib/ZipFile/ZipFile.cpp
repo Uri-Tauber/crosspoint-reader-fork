@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 
 struct ZipInflateCtx {
   HalFile* file = nullptr;
@@ -154,7 +155,14 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
   const uint32_t startPos = lastCentralDirPosValid ? lastCentralDirPos : zipDetails.centralDirOffset;
   uint32_t entryStart = startPos;
   bool wrapped = false;
-  file.seek(entryStart);
+  if (!file.seek(entryStart)) return false;
+  std::optional<serialization::BufferedFileReader> reader;
+  const auto read = [&](void* dest, const size_t length) -> size_t {
+    if (reader) return reader->read(dest, length);
+    return std::max(0, file.read(dest, length));
+  };
+  const auto seek = [&](const size_t offset) { return reader ? reader->seek(offset) : file.seek(offset); };
+  unsigned entriesScanned = 0;
 
   const size_t targetLen = strlen(filename);
   uint8_t header[CENTRAL_HEADER_BYTES];
@@ -164,13 +172,14 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
     // stop if we've wrapped and reached our start position
     if (wrapped && entryStart >= startPos) break;
 
-    if (file.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
-        readLe32(header) != CENTRAL_HEADER_SIGNATURE) {
+    // Cursor hits near the start cost less without a read-ahead window.
+    if (entriesScanned++ == 4) reader.emplace(file, 1024);
+    if (read(header, sizeof(header)) != sizeof(header) || readLe32(header) != CENTRAL_HEADER_SIGNATURE) {
       // End of central directory
       if (!wrapped && startPos != zipDetails.centralDirOffset) {
         // Wrap around to beginning
         entryStart = zipDetails.centralDirOffset;
-        file.seek(entryStart);
+        if (!seek(entryStart)) return false;
         wrapped = true;
         continue;
       }
@@ -185,9 +194,9 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
 
     // Skip names that are too long or cannot match by length
     if (nameLen == targetLen && nameLen < sizeof(itemName)) {
-      const int nameRead = file.read(itemName, nameLen);
-      if (nameRead != static_cast<int>(nameLen)) {
-        LOG_ERR("ZIP", "Failed to read entry name for %s: expected %u bytes, got %d", filename,
+      const size_t nameRead = read(itemName, nameLen);
+      if (nameRead != nameLen) {
+        LOG_ERR("ZIP", "Failed to read entry name for %s: expected %u bytes, got %zu", filename,
                 static_cast<unsigned int>(nameLen), nameRead);
         break;
       }
@@ -199,6 +208,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
         fileStat->localHeaderOffset = readLe32(header + 42);
         lastCentralDirPos = nextEntry;
         lastCentralDirPosValid = true;
+        reader.reset();
         lastLookupName.assign(filename, nameLen);
         lastLookup = *fileStat;
         lastLookupValid = true;
@@ -207,7 +217,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
     }
 
     entryStart = nextEntry;
-    file.seek(entryStart);
+    if (!seek(entryStart)) return false;
   }
 
   return false;
@@ -324,13 +334,13 @@ bool ZipFile::getInflatedFileSize(const char* filename, size_t* size) {
   return true;
 }
 
-bool ZipFile::scanCentralDirectory(void* context, bool (*visit)(void*, const CentralEntry&)) {
+bool ZipFile::scanCentralDirectory(void* context, bool (*visit)(void*, const CentralEntry&), const bool bufferReads) {
   const ScopedOpenClose zip{*this};
   if (!zip || !loadZipDetails() || !file.seek(zipDetails.centralDirOffset)) return false;
 
   // Short-lived window for bulk scans. Allocation failure falls back to direct reads.
   constexpr size_t DIRECTORY_WINDOW_BYTES = 4096;
-  serialization::BufferedFileReader reader(file, DIRECTORY_WINDOW_BYTES);
+  serialization::BufferedFileReader reader(file, bufferReads ? DIRECTORY_WINDOW_BYTES : 0);
   const size_t fileSize = file.size();
   uint8_t header[CENTRAL_HEADER_BYTES];
   char itemName[256];

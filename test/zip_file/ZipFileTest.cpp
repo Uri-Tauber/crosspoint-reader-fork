@@ -137,6 +137,11 @@ class VectorSink : public Print {
 
 class ZipFileTest : public ::testing::Test {
  protected:
+  void TearDown() override {
+    HalFile::failedReadAt = SIZE_MAX;
+    HalFile::failWithoutMoving = false;
+  }
+
   // ZipFile keeps a reference to its path, so the fixture owns the string.
   const std::string path = "/books/sample.epub";
 
@@ -351,7 +356,29 @@ TEST_F(ZipFileTest, BulkScansShareReadsAcrossEntries) {
   for (size_t i = 0; i < sizes.size(); ++i) EXPECT_EQ(sizes[i], i + 1);
   EXPECT_LT(HalFile::readOffsets.size(), 10u);
   EXPECT_TRUE(zip.isOpen());
+  HalFile::readOffsets.clear();
   EXPECT_EQ(extract(zip, "chapter-199"), std::string(200, 'a'));
+  EXPECT_LT(HalFile::readOffsets.size(), 32u);
+}
+
+TEST_F(ZipFileTest, ReadAheadErrorsInSkippedBytesDoNotHideReadableEntries) {
+  ZipBuilder builder;
+  builder.addStored("a", "1").addStored("b", "2").addStored("c", "3").addStored("d", "4");
+  builder.addStored("target", "body", "", std::string(2200, 'c'));
+  builder.addStored("after", "tail");
+  install(builder);
+  // The fifth entry's comment is skipped by exact reads. A wider read advances into it and fails.
+  HalFile::failedReadAt = centralDirOffset + 4 * 47 + 46 + 6 + 100;
+
+  for (const bool failWithoutMoving : {false, true}) {
+    HalFile::failWithoutMoving = failWithoutMoving;
+    ZipFile zip(path);
+    ASSERT_TRUE(zip.open());
+    EXPECT_EQ(extract(zip, "target"), "body");
+    std::vector<std::string> names;
+    EXPECT_TRUE(zip.enumerateFileEntries([&](std::string_view name, uint32_t, uint32_t) { names.emplace_back(name); }));
+    EXPECT_EQ(names, (std::vector<std::string>{"a", "b", "c", "d", "target", "after"}));
+  }
 }
 
 TEST_F(ZipFileTest, BulkScansWalkPastAnUnderreportedEntryCount) {

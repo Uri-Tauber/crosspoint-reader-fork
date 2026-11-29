@@ -62,7 +62,7 @@ class ZipFile {
     uint32_t compressedSize;
     uint32_t uncompressedSize;
   };
-  bool scanCentralDirectory(void* context, bool (*visit)(void*, const CentralEntry&));
+  bool scanCentralDirectory(void* context, bool (*visit)(void*, const CentralEntry&), bool bufferReads = true);
 
  public:
   explicit ZipFile(const std::string& filePath) : filePath(filePath) {}
@@ -100,7 +100,20 @@ class ZipFile {
       return true;
     }
 
-    return enumerateFileEntries([&callback](std::string_view path, uint32_t, uint32_t) { callback(path); });
+    auto visit = [&callback](const CentralEntry& entry) { callback(entry.path); };
+#ifdef BOARD_HAS_PSRAM
+    constexpr bool bufferReads = true;
+#else
+    // CSS discovery adds paths to a vector while it scans.
+    constexpr bool bufferReads = false;
+#endif
+    return scanCentralDirectory(
+        &visit,
+        [](void* context, const CentralEntry& entry) {
+          (*static_cast<decltype(visit)*>(context))(entry);
+          return true;
+        },
+        bufferReads);
   }
 
   // Callback receives (path, crc32, compressedSize) for each central-directory

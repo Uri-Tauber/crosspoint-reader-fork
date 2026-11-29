@@ -82,26 +82,29 @@ class BufferedFileWriter {
 class BufferedFileReader {
  public:
   BufferedFileReader(HalFile& file, const size_t capacity)
-      : file(file), buf(makeUniqueNoThrow<uint8_t[]>(capacity)), cap(buf ? capacity : 0), bufStart(file.position()) {}
+      : file(file),
+        buf(capacity ? makeUniqueNoThrow<uint8_t[]>(capacity) : nullptr),
+        cap(buf ? capacity : 0),
+        bufStart(file.position()) {}
   BufferedFileReader(const BufferedFileReader&) = delete;
   BufferedFileReader& operator=(const BufferedFileReader&) = delete;
 
   size_t read(void* dst, size_t len) {
     auto* p = static_cast<uint8_t*>(dst);
-    if (cap == 0) {  // passthrough
-      const int n = file.read(p, len);
-      const size_t got = n < 0 ? 0 : static_cast<size_t>(n);
-      bufStart += got;
-      return got;
-    }
+    if (cap == 0) return readDirect(p, len);
     size_t total = 0;
     while (len > 0) {
       if (off == fill) {
         bufStart += fill;
         off = 0;
         const int n = file.read(buf.get(), cap);
-        fill = n < 0 ? 0 : static_cast<size_t>(n);
-        if (fill == 0) break;  // EOF or error
+        fill = 0;
+        if (n < 0) {
+          // SdFat can advance its cluster cursor without changing the file offset.
+          return file.seek(0) && file.seek(bufStart) ? total + readDirect(p, len) : total;
+        }
+        if (n == 0) break;
+        fill = static_cast<size_t>(n);
       }
       const size_t chunk = std::min(len, fill - off);
       // Typed local: cppcheck misreads unique_ptr<uint8_t[]>::get() arithmetic as void*.
@@ -132,6 +135,13 @@ class BufferedFileReader {
   }
 
  private:
+  size_t readDirect(void* dst, const size_t len) {
+    const int n = file.read(dst, len);
+    const size_t got = n < 0 ? 0 : static_cast<size_t>(n);
+    bufStart += got;
+    return got;
+  }
+
   HalFile& file;
   std::unique_ptr<uint8_t[]> buf;
   const size_t cap;

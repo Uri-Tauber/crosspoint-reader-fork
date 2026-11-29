@@ -29,6 +29,7 @@ class HalFile : public Print {
   bool seek(size_t offset) { return seekSet(offset); }
   bool seekSet(size_t offset) {
     if (!data || offset > data->size()) return false;
+    if (offset != pos) staleCluster = false;
     pos = offset;
     return true;
   }
@@ -38,29 +39,39 @@ class HalFile : public Print {
     return seekSet(static_cast<size_t>(target));
   }
   int read(void* dst, size_t len) {
-    if (!data) return -1;
+    if (!data || staleCluster) return -1;
     readOffsets.push_back(pos);
     const size_t remaining = data->size() - pos;
-    const size_t count = len < remaining ? len : remaining;
+    size_t count = len < remaining ? len : remaining;
+    const bool fails = failedReadAt >= pos && failedReadAt - pos < count;
+    if (fails && failWithoutMoving) {
+      staleCluster = true;
+      return -1;
+    }
+    if (fails) count = failedReadAt - pos;
     std::memcpy(dst, data->data() + pos, count);
     pos += count;
-    return static_cast<int>(count);
+    return fails ? -1 : static_cast<int>(count);
   }
   size_t write(uint8_t) override { return 0; }
   size_t write(const uint8_t*, size_t) override { return 0; }
   bool close() {
     data = nullptr;
     pos = 0;
+    staleCluster = false;
     return true;
   }
   bool isOpen() const { return data != nullptr; }
   explicit operator bool() const { return isOpen(); }
 
   static inline std::vector<size_t> readOffsets;
+  static inline size_t failedReadAt = SIZE_MAX;
+  static inline bool failWithoutMoving = false;
 
  private:
   const std::vector<uint8_t>* data = nullptr;
   size_t pos = 0;
+  bool staleCluster = false;
 };
 
 class HalStorage {
