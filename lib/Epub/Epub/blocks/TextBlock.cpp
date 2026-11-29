@@ -1,6 +1,7 @@
 #include "TextBlock.h"
 
 #include <BidiUtils.h>
+#include <BufferedFile.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -503,7 +504,7 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
   flushDecorations();
 }
 
-bool TextBlock::serialize(HalFile& file) const {
+bool TextBlock::serialize(serialization::BufferedFileWriter& file) const {
   if (!isValid) {
     LOG_ERR("TXB", "Serialization failed: invalid block");
     return false;

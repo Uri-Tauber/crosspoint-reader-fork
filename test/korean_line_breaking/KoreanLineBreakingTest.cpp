@@ -1,3 +1,4 @@
+#include <BufferedFile.h>
 #include <Epub/ParsedText.h>
 #include <Epub/blocks/TextBlock.h>
 #include <Epub/hyphenation/Hyphenator.h>
@@ -210,7 +211,9 @@ TEST(ClippingAnchors, NfcHyphenationMarksSurviveCacheRoundTrip) {
       {
         HalFile file;
         ASSERT_TRUE(file.open(path.c_str(), "wb"));
-        ASSERT_TRUE(block->serialize(file));
+        serialization::BufferedFileWriter out(file, nullptr, 1024);
+        ASSERT_TRUE(block->serialize(out));
+        ASSERT_TRUE(out.flush());
       }
       HalFile file;
       ASSERT_TRUE(file.open(path.c_str(), "rb"));

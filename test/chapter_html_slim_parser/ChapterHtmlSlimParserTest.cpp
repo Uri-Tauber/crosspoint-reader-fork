@@ -1,3 +1,4 @@
+#include <BufferedFile.h>
 #include <Epub.h>
 #include <Epub/Page.h>
 #include <Epub/converters/ImageDimsProbe.h>
@@ -98,7 +99,10 @@ class ChapterHtmlSlimParserTest : public ::testing::TestWithParam<const char*> {
       {
         HalFile file;
         ASSERT_TRUE(file.open(cachePath.c_str(), "wb"));
-        ASSERT_TRUE(page->serialize(file));
+        std::array<uint8_t, 64> buffer;
+        serialization::BufferedFileWriter out(file, buffer.data(), buffer.size());
+        ASSERT_TRUE(page->serialize(out));
+        ASSERT_TRUE(out.flush());
       }
       HalFile file;
       ASSERT_TRUE(file.open(cachePath.c_str(), "rb"));
@@ -1490,7 +1494,9 @@ TEST_F(ChapterInlineSizeTest, MixedSizesWithinALineSurviveTheCache) {
   {
     HalFile output;
     ASSERT_TRUE(output.open(path.c_str(), "wb"));
-    ASSERT_TRUE(block.serialize(output));
+    serialization::BufferedFileWriter out(output, 64);
+    ASSERT_TRUE(block.serialize(out));
+    ASSERT_TRUE(out.flush());
   }
   HalFile input;
   ASSERT_TRUE(input.open(path.c_str(), "rb"));
@@ -1499,6 +1505,18 @@ TEST_F(ChapterInlineSizeTest, MixedSizesWithinALineSurviveTheCache) {
   for (uint16_t i = 0; i < block.wordCount(); ++i) {
     EXPECT_EQ(cached->wordFontId(i, NOTOSANS_14_FONT_ID), block.wordFontId(i, NOTOSANS_14_FONT_ID));
   }
+}
+
+TEST(PageSerializationTest, ReportsAShortWriteWhenFlushingBufferedFields) {
+  const ScopedTempDir tempDir;
+  const auto path = tempDir.path() / "short-page.bin";
+  HalFile file;
+  ASSERT_TRUE(file.open(path.c_str(), "wb"));
+  file.limitWritesTo(1);
+  std::array<uint8_t, 64> buffer;
+  serialization::BufferedFileWriter out(file, buffer.data(), buffer.size());
+  ASSERT_TRUE(Page{}.serialize(out));
+  EXPECT_FALSE(out.flush());
 }
 
 TEST_F(ChapterBlockDecorationTest, SdAndVectorFontsSizeThroughTheVariantProvider) {
@@ -2399,7 +2417,9 @@ TEST(TextSpacingLayout, CachedPageRestoresSpacing) {
         {
           HalFile file;
           ASSERT_TRUE(file.open(path.c_str(), "wb"));
-          ASSERT_TRUE(page.serialize(file));
+          serialization::BufferedFileWriter out(file, 64);
+          ASSERT_TRUE(page.serialize(out));
+          ASSERT_TRUE(out.flush());
         }
         HalFile file;
         ASSERT_TRUE(file.open(path.c_str(), "rb"));

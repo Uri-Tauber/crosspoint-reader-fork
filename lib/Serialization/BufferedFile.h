@@ -26,25 +26,32 @@ namespace serialization {
 class BufferedFileWriter {
  public:
   BufferedFileWriter(HalFile& file, const size_t capacity)
-      : file(file), buf(makeUniqueNoThrow<uint8_t[]>(capacity)), cap(buf ? capacity : 0), pos(file.position()) {}
+      : file(file),
+        ownedBuffer(makeUniqueNoThrow<uint8_t[]>(capacity)),
+        buf(ownedBuffer.get()),
+        cap(buf ? capacity : 0),
+        pos(file.position()) {}
+  BufferedFileWriter(HalFile& file, uint8_t* buffer, const size_t capacity)
+      : file(file), buf(buffer), cap(buf ? capacity : 0), pos(file.position()) {}
   ~BufferedFileWriter() { flush(); }
   BufferedFileWriter(const BufferedFileWriter&) = delete;
   BufferedFileWriter& operator=(const BufferedFileWriter&) = delete;
 
-  void write(const void* src, const size_t len) {
+  size_t write(const void* src, const size_t len) {
     pos += len;
     const auto* p = static_cast<const uint8_t*>(src);
     if (fill + len > cap) {
       flushBuffer();
     }
     if (len >= cap) {  // also the cap == 0 passthrough
-      okFlag &= file.write(p, len) == len;
-      return;
+      const size_t written = file.write(p, len);
+      okFlag &= written == len;
+      return written;
     }
     // Typed local: cppcheck misreads unique_ptr<uint8_t[]>::get() arithmetic as void*.
-    uint8_t* const data = buf.get();
-    memcpy(data + fill, p, len);
+    memcpy(buf + fill, p, len);
     fill += len;
+    return len;
   }
 
   // Logical write position (bytes written since the file was opened).
@@ -59,12 +66,13 @@ class BufferedFileWriter {
  private:
   void flushBuffer() {
     if (fill == 0) return;
-    okFlag &= file.write(buf.get(), fill) == fill;
+    okFlag &= file.write(buf, fill) == fill;
     fill = 0;
   }
 
   HalFile& file;
-  std::unique_ptr<uint8_t[]> buf;
+  std::unique_ptr<uint8_t[]> ownedBuffer;
+  uint8_t* const buf;
   const size_t cap;
   size_t fill = 0;
   size_t pos;

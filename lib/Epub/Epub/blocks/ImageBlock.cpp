@@ -1,5 +1,6 @@
 #include "ImageBlock.h"
 
+#include <BufferedFile.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
@@ -415,7 +416,7 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   LOG_DBG("IMG", "Decode successful");
 }
 
-bool ImageBlock::serialize(HalFile& file) {
+bool ImageBlock::serialize(serialization::BufferedFileWriter& file) {
   serialization::writeString(file, imagePath);
   serialization::writeString(file, srcPath);
   serialization::writePod(file, width);

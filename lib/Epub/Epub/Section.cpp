@@ -17,6 +17,8 @@
 #include "parsers/ChapterHtmlSlimParser.h"
 
 namespace {
+constexpr size_t PAGE_WRITE_BUFFER_SIZE = 1024;
+
 // v28: text decoration bits now include line-through in serialized wordStyles.
 // v29: TextBlock word data stored as one flat arena (offset table + NUL-terminated
 // text blob) instead of length-prefixed strings and per-field arrays.
@@ -133,8 +135,9 @@ uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
     return 0;
   }
 
-  const uint32_t position = file.position();
-  if (!page->serialize(file)) {
+  serialization::BufferedFileWriter out(file, build_->pageWriteBuffer.get(), PAGE_WRITE_BUFFER_SIZE);
+  const uint32_t position = out.position();
+  if (!page->serialize(out) || !out.flush()) {
     LOG_ERR("SCT", "Failed to serialize page %d", builtPageCount_);
     return 0;
   }
@@ -507,6 +510,10 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
     abandonBuild();
     return false;
   }
+#ifdef BOARD_HAS_PSRAM
+  // The optional write buffer must not compete with the parser for internal RAM.
+  build_->pageWriteBuffer = HalMemory::allocatePsram(PAGE_WRITE_BUFFER_SIZE);
+#endif
   build_->totalBytes = build_->parser->parseTotalBytes();
   return true;
 }

@@ -1,4 +1,6 @@
 #pragma once
+#include <HalMemory.h>
+
 #include <deque>
 #include <functional>
 #include <memory>
@@ -39,6 +41,7 @@ class Section {
   // (like the parser's anchor list) takes one ~0.5 KB node as soon as the build starts.
   struct BuildContext {
     std::unique_ptr<ChapterHtmlSlimParser> parser;
+    HalMemory::PsramBuffer pageWriteBuffer;
     std::deque<PageLutEntry> lut;
     std::string parsePath;
     std::string contentBase;

@@ -1,5 +1,6 @@
 #include "Page.h"
 
+#include <BufferedFile.h>
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -69,7 +70,7 @@ void PageLine::render(GfxRenderer& renderer, const int fontId, const int xOffset
   block->render(renderer, fontId, xPos + xOffset, yPos + yOffset);
 }
 
-bool PageLine::serialize(HalFile& file) {
+bool PageLine::serialize(serialization::BufferedFileWriter& file) {
   serialization::writePod(file, xPos);
   serialization::writePod(file, yPos);
 
@@ -106,7 +107,7 @@ void PageImage::renderPlaceholder(GfxRenderer& renderer, const int xOffset, cons
   imageBlock->renderPlaceholder(renderer, xPos + xOffset, yPos + yOffset);
 }
 
-bool PageImage::serialize(HalFile& file) {
+bool PageImage::serialize(serialization::BufferedFileWriter& file) {
   serialization::writePod(file, xPos);
   serialization::writePod(file, yPos);
 
@@ -142,7 +143,7 @@ void PageHorizontalRule::render(GfxRenderer& renderer, const int fontId, const i
   renderer.drawLine(xPos + xOffset, yPos + yOffset, xPos + xOffset + width - 1, yPos + yOffset, thickness, true);
 }
 
-bool PageHorizontalRule::serialize(HalFile& file) {
+bool PageHorizontalRule::serialize(serialization::BufferedFileWriter& file) {
   serialization::writePod(file, xPos);
   serialization::writePod(file, yPos);
   serialization::writePod(file, width);
@@ -190,7 +191,7 @@ void PageDropCap::render(GfxRenderer& renderer, const int sectionFontId, const i
   }
 }
 
-bool PageDropCap::serialize(HalFile& file) {
+bool PageDropCap::serialize(serialization::BufferedFileWriter& file) {
   serialization::writePod(file, xPos);
   serialization::writePod(file, yPos);
   serialization::writePod(file, fontId);
@@ -245,7 +246,7 @@ void PageBorderBox::render(GfxRenderer& renderer, const int, const int xOffset, 
   if (right.visible()) drawBorderEdge(renderer, x + width - right.width, y, height, right, false);
 }
 
-bool PageBorderBox::serialize(HalFile& file) {
+bool PageBorderBox::serialize(serialization::BufferedFileWriter& file) {
   serialization::writePod(file, xPos);
   serialization::writePod(file, yPos);
   serialization::writePod(file, width);
@@ -316,7 +317,7 @@ void Page::renderWithImagePlaceholders(GfxRenderer& renderer, const int fontId, 
   }
 }
 
-bool Page::serialize(HalFile& file) const {
+bool Page::serialize(serialization::BufferedFileWriter& file) const {
   const uint16_t count = elements.size();
   serialization::writePod(file, count);
 
