@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
+#include "lib/Epub/Epub/converters/DitherUtils.h"
 #include "lib/GfxRenderer/BitmapHelpers.h"
 
 namespace {
@@ -73,6 +76,18 @@ TEST(AbsoluteGrayscale, ImageQuantizersRetainFourEvenLevels) {
   }
   AtkinsonDitherer overlay(1);
   EXPECT_EQ(overlay.processPixel(85, 0), 2);
+}
+
+TEST(AbsoluteGrayscale, BayerMatchesClampedQuantizationAtEveryGrayAndCell) {
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      const int offset = (bayer4x4[y][x] - 8) * 5;
+      for (int gray = 0; gray < 256; ++gray) {
+        const int expected = std::clamp(gray + offset, 0, 255) / 64;
+        EXPECT_EQ(applyBayerDither4Level(gray, x, y), expected);
+      }
+    }
+  }
 }
 
 TEST(AbsoluteGrayscale, TransparentPassesRetainBackgroundWithoutClearingBetweenPlanes) {
